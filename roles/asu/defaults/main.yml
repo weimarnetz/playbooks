@@ -21,6 +21,34 @@ asu_repo_version: "main"
 # nginx-Cache-Compose mit ausliefern (wie upstream README)
 asu_enable_cache_compose: false
 
+# Große Daten (Podman-Images/Container, nginx-Cache, gebaute Images) auf eine
+# andere Platte legen, z. B. "/mnt/upload/asu". Leer = alles unter asu_home.
+asu_data_dir: ""
+# Eigene Cache-Konfiguration (templates/nginx-cache.conf.j2) statt der aus dem Repo
+asu_local_dir: "{{ asu_home }}/asu-local"
+asu_cache_apk_valid: "30d"
+asu_cache_index_valid: "1s"
+asu_cache_max_size: "50g"
+asu_cache_inactive: "30d"
+asu_cache_resolvers:
+  - 1.1.1.1
+  - 8.8.8.8
+
+# Builds mit vielen Paketen brauchen mehr als die Upstream-Vorgabe 10m
+asu_job_timeout: "20m"
+# Fehlgeschlagene Builds nur kurz in Redis halten (Upstream: 1h)
+asu_build_failure_ttl: "5m"
+
+# Branches samt package_changes in asu.toml setzen. Leer = Upstream-Vorgabe aus
+# asu/config.py. Gesetzt ersetzt es die Upstream-Liste komplett, neue
+# OpenWrt-Releases müssen dann hier ergänzt werden.
+asu_branches: []
+#  - { name: "SNAPSHOT", snapshot: true }
+#  - { name: "25.12", branch_off_rev: 32295 }
+
+# Paketumbenennungen für Clients (owut, LuCI); siehe Kommentar in asu/config.py
+asu_package_changes: []
+
 # Bei jedem Playbook-Lauf Images pullen
 asu_pull_images: true
 
@@ -41,4 +69,8 @@ asu_compose_parallel_limit: 1
 asu_packages:
   - podman
   - podman-compose
+  # Podman 5 (Ubuntu 26.04): rootless-Netz und DNS zwischen Containern
+  - passt
+  - netavark
+  - aardvark-dns
   - git

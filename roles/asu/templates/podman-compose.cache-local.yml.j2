@@ -1,0 +1,15 @@
+# Von Ansible verwaltet — ersetzt podman-compose.cache.yml aus dem ASU-Repo,
+# damit die eigene nginx-Konfiguration nicht im Git-Checkout liegt.
+services:
+  cache:
+    image: "docker.io/library/nginx:alpine"
+    restart: unless-stopped
+    volumes:
+      - {{ asu_local_dir }}/nginx-cache.conf:/etc/nginx/conf.d/default.conf:ro
+      - {{ asu_cache_dir }}:/var/cache/nginx:rw
+    networks:
+      - asu-build
+
+networks:
+  asu-build:
+    external: true

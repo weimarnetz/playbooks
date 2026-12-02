@@ -25,3 +25,26 @@ repository_allow_list = [
 {% endfor %}
 ]
 {% endif %}
+
+{# TOML-Tabellen müssen nach allen einfachen Schlüsseln stehen #}
+{% if asu_branches | length > 0 %}
+# Ersetzt die in asu/config.py fest eingebauten Branches komplett.
+# package_changes je Branch: alle Einträge bis einschließlich branch_off_rev.
+{% for b in asu_branches %}
+{%   set snap = b.snapshot | default(false) | bool %}
+
+[branches."{{ b.name }}"]
+path = "{{ 'snapshots' if snap else 'releases/{version}' }}"
+enabled = {{ b.enabled | default(true) | bool | lower }}
+snapshot = {{ snap | lower }}
+path_packages = "DEPRECATED"
+{%   if not snap %}
+branch_off_rev = {{ b.branch_off_rev }}
+{%   endif %}
+package_changes = [
+{%   for c in asu_package_changes if snap or c.revision <= b.branch_off_rev %}
+    { {% if c.source is defined %}source = "{{ c.source }}", {% endif %}{% if c.target is defined %}target = "{{ c.target }}", {% endif %}revision = {{ c.revision }}{% if c.mandatory | default(false) %}, mandatory = true{% endif %} },
+{%   endfor %}
+]
+{% endfor %}
+{% endif %}

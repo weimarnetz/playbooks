@@ -6,3 +6,8 @@
     state: restarted
   become_user: "{{ asu_user }}"
   become: true
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ asu_uid_lookup.stdout }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ asu_uid_lookup.stdout }}/bus"
+    HOME: "{{ asu_home }}"
+    COMPOSE_PARALLEL_LIMIT: "{{ asu_compose_parallel_limit | string }}"

@@ -11,6 +11,8 @@ all:
           ansible_port: 2323
           # Lokaler Nutzer für rootless Podman + Git-Checkout
           asu_user: asu
+          # Root-Platte ist nur 10 GB; Images, Cache und Store auf sdb
+          asu_data_dir: /mnt/upload/asu
 
       vars:
         # Beispiel: Fork oder Pin
@@ -22,6 +24,34 @@ all:
 
         asu_repository_allow_list:
           - "https://buildbot.weimarnetz.de/"
+          - "https://raw.githubusercontent.com/libremesh/"
+          - "https://feed.libremesh.org/"
+          - "https://freifunkjena.github.io/lime-feed/"
+
+        # Wie Upstream (asu/config.py), aber ohne die mandatory-Einträge für
+        # kmod-nft-nat6 und luci-app-diag-core. Bei neuen Releases ergänzen.
+        asu_branches:
+          - { name: "SNAPSHOT", snapshot: true }
+          - { name: "25.12", branch_off_rev: 32295 }
+          - { name: "24.10", branch_off_rev: 27990 }
+          - { name: "23.05", branch_off_rev: 23069 }
+          - { name: "22.03", branch_off_rev: 19160 }
+          - { name: "21.02", branch_off_rev: 15812 }
+
+        asu_package_changes:
+          - { source: "firewall", target: "firewall4", revision: 18611 }
+          - { source: "libustream-wolfssl", target: "libustream-mbedtls", revision: 21994 }
+          - { source: "px5g-wolfssl", target: "px5g-mbedtls", revision: 21994 }
+          - { source: "wpad-basic-wolfssl", target: "wpad-basic-mbedtls", revision: 21994 }
+          # Upstream: auc -> owut ab 26792 (24.10). Weimarnetz nutzt kein auc;
+          # owut wird ab 25.12 (apk) immer hinzugefügt (nur source = added)
+          - { source: "owut", revision: 28056, mandatory: true }
+          - { source: "luci-app-opkg", target: "luci-app-package-manager", revision: 27897 }
+          - { source: "opkg", target: "apk-mbedtls", revision: 28056 }
+          - { source: "weimarnetz-feed-opkg", target: "weimarnetz-feed-apk", revision: 28056 }
+          # ab hier nur SNAPSHOT (Upstream de08b1d, Vorbereitung 26.x)
+          - { source: "ppe-qos", target: "qca-ppe-qos", revision: 37478 }
+          - { source: "luci-theme-openwrt-2020", target: "luci-theme-footstrap", revision: 38056 }
 
         # Nach Updates Images neu ziehen und Dienst neu starten:
         asu_restart_after_pull: true

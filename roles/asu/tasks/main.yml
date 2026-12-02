@@ -4,11 +4,17 @@
 - name: Compose-CLI-Argumente ermitteln
   ansible.builtin.set_fact:
     asu_compose_file_args: >-
-      {{ '-f podman-compose.yml -f podman-compose.cache.yml'
+      {{ '-f podman-compose.yml -f ' ~ asu_local_dir ~ '/podman-compose.cache-local.yml'
          if asu_enable_cache_compose | bool
          else '-f podman-compose.yml' }}
     asu_idmap_package: >-
       {{ asu_idmap_packages_by_os.get(ansible_os_family, asu_idmap_package_default) }}
+    asu_public_dir: >-
+      {{ (asu_data_dir ~ '/public') if asu_data_dir | length > 0
+         else (asu_install_dir ~ '/public') }}
+    asu_cache_dir: >-
+      {{ (asu_data_dir ~ '/cache-data') if asu_data_dir | length > 0
+         else (asu_install_dir ~ '/cache-data') }}
 
 - name: Basispakete installieren
   ansible.builtin.package:
@@ -64,6 +70,74 @@
     mode: "0755"
   become: true
 
+- name: UID für Rootless-Podman-Nutzer ermitteln
+  ansible.builtin.command: id -u {{ asu_user | quote }}
+  register: asu_uid_lookup
+  changed_when: false
+  become: true
+
+- name: Rootless-Runtime-Umgebung ableiten
+  ansible.builtin.set_fact:
+    asu_rootless_runtime_dir: "/run/user/{{ asu_uid_lookup.stdout }}"
+    asu_rootless_env:
+      XDG_RUNTIME_DIR: "/run/user/{{ asu_uid_lookup.stdout }}"
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ asu_uid_lookup.stdout }}/bus"
+      HOME: "{{ asu_home }}"
+      COMPOSE_PARALLEL_LIMIT: "{{ asu_compose_parallel_limit | string }}"
+
+- name: Datenverzeichnis (große Platte) anlegen
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+    mode: "0755"
+  loop:
+    - "{{ asu_data_dir }}"
+    - "{{ asu_data_dir }}/containers"
+  become: true
+  when: asu_data_dir | length > 0
+
+- name: Podman-Konfigurationsverzeichnis des Deploy-Nutzers
+  ansible.builtin.file:
+    path: "{{ asu_home }}/.config/containers"
+    state: directory
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+    mode: "0755"
+  become: true
+  when: asu_data_dir | length > 0
+
+# Muss vor jedem anderen podman-Aufruf stehen. Bestehende Images unter
+# ~/.local/share/containers werden nicht verschoben, sondern neu gezogen;
+# vorher einmal "podman system reset" als asu_user, um den Platz freizugeben.
+- name: Podman-Storage auf Datenverzeichnis legen
+  ansible.builtin.copy:
+    dest: "{{ asu_home }}/.config/containers/storage.conf"
+    content: |
+      # Von Ansible verwaltet
+      [storage]
+      driver = "overlay"
+      graphroot = "{{ asu_data_dir }}/containers/storage"
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+    mode: "0644"
+  become: true
+  when: asu_data_dir | length > 0
+
+- name: systemd-Benutzermanager für Rootless-Dienste starten
+  ansible.builtin.systemd:
+    name: "user@{{ asu_uid_lookup.stdout }}.service"
+    state: started
+  become: true
+
+- name: Rootless-Runtime-Verzeichnis abwarten
+  ansible.builtin.wait_for:
+    path: "{{ asu_rootless_runtime_dir }}"
+    state: present
+    timeout: 30
+  become: true
+
 - name: ASU-Quellcode aus Git
   ansible.builtin.git:
     repo: "{{ asu_repo_url }}"
@@ -73,7 +147,7 @@
   become: true
   become_user: "{{ asu_user }}"
 
-- name: Volume-Verzeichnisse unter Repo anlegen
+- name: Volume-Verzeichnisse anlegen
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
@@ -82,10 +156,40 @@
     mode: "0755"
   loop:
     - "{{ asu_install_dir }}/redis-data"
-    - "{{ asu_install_dir }}/public/store"
-    - "{{ asu_install_dir }}/public"
-    - "{{ asu_install_dir }}/cache-data"
+    - "{{ asu_public_dir }}"
+    - "{{ asu_public_dir }}/store"
+    - "{{ asu_cache_dir }}"
   become: true
+
+# podman-compose.yml bindet ./public ein; bei asu_data_dir zeigt das per Symlink
+# auf die Datenplatte (public/ ist im ASU-Repo per .gitignore ausgenommen)
+- name: Vorhandenes public/ im Repo prüfen
+  ansible.builtin.stat:
+    path: "{{ asu_install_dir }}/public"
+  register: asu_public_stat
+  become: true
+  when: asu_data_dir | length > 0
+
+- name: public/ im Repo entfernen (enthält nur neu baubare Images)
+  ansible.builtin.file:
+    path: "{{ asu_install_dir }}/public"
+    state: absent
+  become: true
+  when:
+    - asu_data_dir | length > 0
+    - asu_public_stat.stat.isdir | default(false)
+    - not (asu_public_stat.stat.islnk | default(false))
+
+- name: public/ im Repo auf Datenplatte verlinken
+  ansible.builtin.file:
+    src: "{{ asu_public_dir }}"
+    dest: "{{ asu_install_dir }}/public"
+    state: link
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+  become: true
+  when: asu_data_dir | length > 0
+  notify: Restart ASU compose stack
 
 - name: asu.toml aus Rolle (template)
   ansible.builtin.template:
@@ -109,6 +213,30 @@
   when: asu_config_mode == "copy"
   notify: Restart ASU compose stack
 
+- name: Verzeichnis für lokale Compose-/Cache-Konfiguration
+  ansible.builtin.file:
+    path: "{{ asu_local_dir }}"
+    state: directory
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+    mode: "0755"
+  become: true
+  when: asu_enable_cache_compose | bool
+
+- name: nginx-Cache-Konfiguration und Compose-Datei
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ asu_local_dir }}/{{ item }}"
+    owner: "{{ asu_user }}"
+    group: "{{ asu_user }}"
+    mode: "0644"
+  loop:
+    - nginx-cache.conf
+    - podman-compose.cache-local.yml
+  become: true
+  when: asu_enable_cache_compose | bool
+  notify: Restart ASU compose stack
+
 - name: Podman-Socket (Benutzer) aktivieren
   ansible.builtin.systemd:
     name: podman.socket
@@ -117,12 +245,7 @@
     state: started
   become: true
   become_user: "{{ asu_user }}"
-
-- name: UID für Podman-Socket-Symlink ermitteln
-  ansible.builtin.command: id -u {{ asu_user | quote }}
-  register: asu_uid_lookup
-  changed_when: false
-  become: true
+  environment: "{{ asu_rootless_env }}"
 
 - name: Symlink podman.sock ins Repo (wie upstream README)
   ansible.builtin.file:
@@ -143,6 +266,7 @@
   changed_when: false
   become: true
   become_user: "{{ asu_user }}"
+  environment: "{{ asu_rootless_env }}"
 
 - name: Isoliertes Build-Netz asu-build anlegen
   ansible.builtin.command: podman network create asu-build
@@ -151,6 +275,7 @@
   when: asu_net_inspect.rc != 0
   become: true
   become_user: "{{ asu_user }}"
+  environment: "{{ asu_rootless_env }}"
 
 - name: systemd-Benutzerkonfiguration Verzeichnis
   ansible.builtin.file:
@@ -178,6 +303,7 @@
   become: true
   become_user: "{{ asu_user }}"
   when: asu_compose_unit.changed | bool
+  environment: "{{ asu_rootless_env }}"
 
 - name: ASU-Compose nach Unit-Änderung neu starten
   ansible.builtin.systemd:
@@ -187,6 +313,7 @@
   become: true
   become_user: "{{ asu_user }}"
   when: asu_compose_unit.changed | bool
+  environment: "{{ asu_rootless_env }}"
 
 - name: ASU-Compose-Dienst aktivieren und starten
   ansible.builtin.systemd:
@@ -196,6 +323,7 @@
     state: started
   become: true
   become_user: "{{ asu_user }}"
+  environment: "{{ asu_rootless_env }}"
 
 - name: Container-Images aktualisieren
   ansible.builtin.command: "{{ asu_podman_compose_bin }} {{ asu_compose_file_args }} pull"
@@ -206,6 +334,7 @@
   changed_when: false
   become: true
   become_user: "{{ asu_user }}"
+  environment: "{{ asu_rootless_env }}"
 
 - name: Stack nach Image-Update neu starten
   ansible.builtin.systemd:
@@ -217,3 +346,4 @@
   when:
     - asu_pull_images | bool
     - asu_restart_after_pull | bool
+  environment: "{{ asu_rootless_env }}"
